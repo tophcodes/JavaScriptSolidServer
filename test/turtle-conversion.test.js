@@ -44,8 +44,17 @@ describe('jsonLdToTurtle', () => {
 
     const ttl = await jsonLdToTurtle(doc, BASE);
 
-    assert.match(ttl, /https:\/\/pod\.example\/vocab\/health#bodyWeight/,
-      'compact IRI must expand to the full IRI');
+    // With document-context prefixes now passing through to the writer, the
+    // object is emitted as the prefixed name `health:bodyWeight` under a
+    // declared `@prefix health:` rather than a full <IRI>. Both are valid and
+    // equivalent — assert resolution via a round-trip parse (robust to either
+    // serialization), and that the old bogus relative-IRI form never appears.
+    const { Parser } = await import('n3');
+    const quads = new Parser({ baseIRI: BASE }).parse(ttl);
+    const objQuad = quads.find(q => q.predicate.value === 'https://example.org/prop');
+    assert.ok(objQuad, 'the prop triple must be present');
+    assert.strictEqual(objQuad.object.value, 'https://pod.example/vocab/health#bodyWeight',
+      'compact IRI must resolve to the full IRI');
     assert.doesNotMatch(ttl, /<health:bodyWeight>/,
       'must not emit the unexpanded compact IRI as a bogus absolute IRI');
   });

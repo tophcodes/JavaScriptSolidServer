@@ -299,4 +299,51 @@ describe('turtle converter — unit (#320 follow-ups)', () => {
         'the blank node carrying ex:a must be the same one ex:p references');
     });
   });
+
+  describe('document @context prefixes pass through to the writer (#prefix-passthrough)', () => {
+    const baseUri = 'https://pod.toph.so/toph/vocab/toph.ttl';
+
+    it('a resource-declared prefix serializes as a compact name, not a full IRI', async () => {
+      const doc = {
+        '@context': { 'toph': 'https://pod.toph.so/toph/vocab/toph#' },
+        '@id': 'https://pod.toph.so/toph/vocab/toph#morning',
+        '@type': 'toph:DayPart',
+        'toph:startTimeOfDay': {
+          '@value': '05:00:00',
+          '@type': 'http://www.w3.org/2001/XMLSchema#time'
+        }
+      };
+      const { content: out } = await fromJsonLd(doc, 'text/turtle', baseUri, true);
+
+      assert.match(out, /@prefix toph: <https:\/\/pod\.toph\.so\/toph\/vocab\/toph#>/,
+        'the document prefix must be declared in the output');
+      assert.match(out, /\btoph:DayPart\b/, 'the type must use the toph: prefix');
+      assert.match(out, /\btoph:startTimeOfDay\b/, 'the predicate must use the toph: prefix');
+      assert.ok(!out.includes('<https://pod.toph.so/toph/vocab/toph#startTimeOfDay>'),
+        'the predicate must NOT be emitted as a full IRI');
+    });
+
+    it('JSON-LD keywords and term-definition objects are NOT treated as prefixes', async () => {
+      // @vocab / a term-def object must not leak into the @prefix block as a
+      // bogus declaration, and a term-alias to a specific term IRI (no #//
+      // at the end) must not be mistaken for a namespace prefix.
+      const doc = {
+        '@context': {
+          '@vocab': 'https://example.test/vocab#',
+          'ex': 'https://example.test/ns#',
+          'idTerm': { '@id': 'ex:linked', '@type': '@id' },
+          'name': 'http://schema.org/name'
+        },
+        '@id': 'https://example.test/s',
+        'ex:p': 'v'
+      };
+      const { content: out } = await fromJsonLd(doc, 'text/turtle', baseUri, true);
+
+      assert.ok(!/@prefix @vocab:/.test(out), '@vocab must not become a prefix');
+      assert.ok(!/@prefix idTerm:/.test(out), 'a term-definition object must not become a prefix');
+      assert.ok(!/@prefix name:/.test(out), 'a term alias (no trailing #//) must not become a prefix');
+      assert.match(out, /@prefix ex: <https:\/\/example\.test\/ns#>/,
+        'a real namespace prefix must still pass through');
+    });
+  });
 });
