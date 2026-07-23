@@ -173,12 +173,35 @@ export async function handleGet(request, reply) {
   if (stats.isDirectory) {
     const connegEnabled = request.connegEnabled || false;
 
-    // Check for index.html (serves as both profile and container representation)
+    // Negotiate early. RDF-aware clients (Turtle / explicit JSON-LD) always
+    // get the generated ldp:contains container listing below, even when an
+    // index.html exists — index.html is the *browser* representation of a
+    // container, the ldp:contains listing is the RDF one. Without this, an
+    // RDF crawler (e.g. the Oxigraph sync) hitting a pod served at the origin
+    // root receives the landing page's HTML (or its embedded data island,
+    // which carries no ldp:contains) instead of the child resource listing.
+    //
+    // q-aware Accept parsing: the naive `acceptHeader.includes('text/turtle')`
+    // ignored q-weights — `application/ld+json, text/turtle;q=0.1` would pick
+    // Turtle even though JSON-LD was preferred (#325). Only treat as JSON-LD
+    // when Accept *explicitly* asks for JSON: selectContentType doesn't know
+    // text/html, so a browser Accept walks past it to `*/*` → JSON-LD, which
+    // would wrongly divert plain browser GETs into the RDF branch (#409).
+    const acceptHeader = request.headers.accept || '';
+    const negotiated = connegEnabled ? selectContentType(acceptHeader, true) : null;
+    const wantsTurtle = negotiated === RDF_TYPES.TURTLE
+      || negotiated === RDF_TYPES.N3
+      || negotiated === 'application/n-triples';
+    const explicitJson = EXPLICIT_JSON_RE.test(acceptHeader);
+    const wantsJsonLd = negotiated === RDF_TYPES.JSON_LD && explicitJson;
+    const wantsRdf = wantsTurtle || wantsJsonLd;
+
+    // Check for index.html — the browser / non-RDF representation of a container.
     const indexPath = storagePath.endsWith('/') ? `${storagePath}index.html` : `${storagePath}/index.html`;
     const indexExists = await storage.exists(indexPath);
 
-    if (indexExists) {
-      // Serve index.html (contains JSON-LD structured data)
+    if (indexExists && !wantsRdf) {
+      // Serve index.html (browser representation)
       const content = await storage.read(indexPath);
       const indexStats = await storage.stat(indexPath);
 
@@ -190,79 +213,6 @@ export async function handleGet(request, reply) {
           reply.header('ETag', indexEtag);
           reply.header('Vary', getVaryHeader(connegEnabled, request.mashlibEnabled));
           return reply.code(304).send();
-        }
-      }
-
-      // Pick the negotiated RDF type using q-aware Accept parsing. The
-      // naive `acceptHeader.includes('text/turtle')` we used to do here
-      // ignored q-weights — `Accept: application/ld+json, text/turtle;q=0.1`
-      // would still pick Turtle even though JSON-LD was preferred (#325).
-      const acceptHeader = request.headers.accept || '';
-      const negotiated = connegEnabled
-        ? selectContentType(acceptHeader, true)
-        : null;
-      const wantsTurtle = negotiated === RDF_TYPES.TURTLE
-        || negotiated === RDF_TYPES.N3
-        || negotiated === 'application/n-triples';
-      // Only treat as JSON-LD when Accept *explicitly* asks for JSON.
-      // selectContentType doesn't recognize text/html or
-      // application/xhtml+xml, so for a browser Accept like
-      // `text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8`
-      // it walks past those unsupported types and lands on `*/*`, which
-      // returns JSON-LD — diverting plain browser GETs into the RDF
-      // branch and serving the embedded data island instead of the
-      // index.html body. Mirrors the HEAD-handler logic below (#409).
-      const explicitJson = EXPLICIT_JSON_RE.test(acceptHeader);
-      const wantsJsonLd = negotiated === RDF_TYPES.JSON_LD && explicitJson;
-
-      if (wantsTurtle || wantsJsonLd) {
-        // Extract JSON-LD from HTML data island
-        try {
-          const htmlStr = content.toString();
-          const jsonLdMatch = htmlStr.match(/<script type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/);
-          if (jsonLdMatch) {
-            const jsonLd = safeJsonParse(jsonLdMatch[1]);
-
-            if (wantsTurtle) {
-              // Convert to Turtle
-              const { content: turtleContent } = await fromJsonLd(
-                jsonLd,
-                'text/turtle',
-                resourceUrl,
-                true
-              );
-
-              const headers = getAllHeaders({
-                isContainer: true,
-                etag: indexStats?.etag || stats.etag,
-                contentType: 'text/turtle',
-                origin,
-                resourceUrl,
-                connegEnabled
-              });
-              headers['Cache-Control'] = RDF_CACHE_CONTROL;
-
-              Object.entries(headers).forEach(([k, v]) => reply.header(k, v));
-              return reply.send(turtleContent);
-            } else {
-              // Return JSON-LD directly
-              const headers = getAllHeaders({
-                isContainer: true,
-                etag: indexStats?.etag || stats.etag,
-                contentType: 'application/ld+json',
-                origin,
-                resourceUrl,
-                connegEnabled
-              });
-              headers['Cache-Control'] = RDF_CACHE_CONTROL;
-
-              Object.entries(headers).forEach(([k, v]) => reply.header(k, v));
-              return reply.send(JSON.stringify(jsonLd, null, 2));
-            }
-          }
-        } catch (err) {
-          // Fall through to serve HTML if conversion fails
-          console.error('Failed to convert profile to RDF:', err.message);
         }
       }
 
@@ -333,15 +283,8 @@ export async function handleGet(request, reply) {
       return reply.type('text/html').send(html);
     }
 
-    // Pick the negotiated RDF type using q-aware Accept parsing (#325).
-    const acceptHeader = request.headers.accept || '';
-    const negotiated = connegEnabled
-      ? selectContentType(acceptHeader, true)
-      : null;
-    const wantsTurtle = negotiated === RDF_TYPES.TURTLE
-      || negotiated === RDF_TYPES.N3
-      || negotiated === 'application/n-triples';
-
+    // acceptHeader / negotiated / wantsTurtle were computed at the top of the
+    // container branch (hoisted so RDF Accept bypasses index.html).
     if (wantsTurtle) {
       // Convert container JSON-LD to Turtle
       try {
