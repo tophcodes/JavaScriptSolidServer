@@ -180,6 +180,11 @@ export async function handlePost(request, reply) {
  */
 export async function createPodStructure(name, webId, podUri, issuer, defaultQuota = 0, options = {}) {
   const podPath = `/${name}/`;
+  // External-owner single-user pods carry their identity at an off-pod
+  // WebID, so no pod-local profile/card.jsonld is written — symmetric
+  // with createRootPodStructure. foaf:agent in the ACLs already points
+  // at the foreign IRI via relativizeOwnerWebId (pass-through).
+  const isExternalWebId = options.isExternalWebId === true;
 
   // Create pod directory structure
   // Pod settings directory
@@ -294,8 +299,12 @@ export async function createPodStructure(name, webId, podUri, issuer, defaultQuo
   // existing LWS-CID verifier (src/auth/lws-cid.js) can authenticate
   // JWTs signed with the matching secret. Profile is intentionally
   // written last — see ordering rationale above.
-  const profile = generateProfile({ webId, name, podUri, issuer, ownerVm: ownerKey?.vm });
-  await storage.write(`${podPath}profile/card.jsonld`, serialize(profile));
+  // Skip the pod-local card entirely for an external owner — the
+  // identity lives at the foreign WebID, not in the pod.
+  if (!isExternalWebId) {
+    const profile = generateProfile({ webId, name, podUri, issuer, ownerVm: ownerKey?.vm });
+    await storage.write(`${podPath}profile/card.jsonld`, serialize(profile));
+  }
 
   // Spread `ownerKey` only when set so the field is genuinely absent
   // (not `null`) on the no-provisioning path — matches the existing

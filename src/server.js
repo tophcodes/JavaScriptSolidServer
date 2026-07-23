@@ -966,6 +966,18 @@ export function createServer(options = {}) {
       // hook runs, so /.acl always exists by this point and can't be
       // used as a "provisioned by createRootPodStructure" sentinel.
       // settings/prefs.jsonld is written only by createRootPodStructure.
+      //
+      // Known limitations (acceptable for the current JSS-native,
+      // single-instance migration use case; flagged for future hardening):
+      //   (a) The sentinel assumes a JSS-native pod. A pod migrated from a
+      //       non-JSS Solid server could already ship a settings/prefs.jsonld
+      //       and would be wrongly treated as provisioned — no ACLs/owner
+      //       identity would be seeded for it.
+      //   (b) prefs.jsonld is the FIRST write in createRootPodStructure,
+      //       while the owner .acl lands later. A crash between the two
+      //       leaves the sentinel present but the owner ACL absent, freezing
+      //       an external-owner pod in a lockout on the next boot (this gate
+      //       sees it as provisioned and skips re-seeding).
       const profileExists = hasJsonLd || hasLegacy
         || (isExternalWebId && await storage.exists(`${podPath}settings/prefs.jsonld`));
 
@@ -980,7 +992,7 @@ export function createServer(options = {}) {
           // Named pod at /{name}/
           creation = await createPodStructure(
             singleUserName, webId, podUri, issuer, defaultQuota,
-            { provisionKeys: provisionKeysEnabled }
+            { provisionKeys: provisionKeysEnabled, isExternalWebId }
           );
         }
         fastify.log.info(`Single-user pod created at ${podUri}`);
@@ -1063,9 +1075,23 @@ export function createServer(options = {}) {
    *   3. error — server stays up but logs that login won't work yet
    */
   async function seedSingleUserIdpAccount({ fastify, username, webId, podName, providedPassword }) {
-    const { findByUsername, createAccount } = await import('./idp/accounts.js');
+    const { findByUsername, createAccount, updateWebId } = await import('./idp/accounts.js');
     const existing = await findByUsername(username);
-    if (existing) return; // already seeded — idempotent
+    if (existing) {
+      // Already seeded. But if the desired WebID changed (e.g. the pod
+      // was rebooted with a different --single-user-webid), the stored
+      // account still carries the old IRI and every token's `webid`
+      // claim would go stale. Correct it in place, then stay idempotent.
+      if (existing.webId !== webId) {
+        try {
+          await updateWebId(existing.id, webId);
+          fastify.log.info(`IDP account "${username}" webId updated to ${webId}.`);
+        } catch (err) {
+          fastify.log.error({ err }, `Failed to update webId for IDP account "${username}"`);
+        }
+      }
+      return; // idempotent — no re-creation
+    }
 
     // Treat anything that isn't a non-empty string as "not provided" so
     // a misconfigured env coercion or stray boolean can't reach bcrypt.

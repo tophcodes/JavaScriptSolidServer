@@ -255,6 +255,34 @@ export async function updatePassword(id, newPassword) {
 }
 
 /**
+ * Update an account's WebID and keep the webId index in sync.
+ * Used when a single-user pod is rebooted with a different owner WebID
+ * (e.g. switching to an external `--single-user-webid`): the stored
+ * account must point at the new IRI or its token `webid` claim goes stale.
+ * @param {string} id - Account ID
+ * @param {string} newWebId - New WebID URI
+ */
+export async function updateWebId(id, newWebId) {
+  const account = await findById(id);
+  if (!account) {
+    throw new Error('Account not found');
+  }
+
+  const oldWebId = account.webId;
+  if (oldWebId === newWebId) return; // nothing to do
+
+  account.webId = newWebId;
+  account.webIdChangedAt = new Date().toISOString();
+  await saveAccount(account);
+
+  // Re-point the webId index: drop the old key, add the new one.
+  const webIdIndex = await loadIndex(getWebIdIndexPath());
+  if (oldWebId) delete webIdIndex[oldWebId];
+  webIdIndex[newWebId] = id;
+  await saveIndex(getWebIdIndexPath(), webIdIndex);
+}
+
+/**
  * Delete an account
  * @param {string} id - Account ID
  */
