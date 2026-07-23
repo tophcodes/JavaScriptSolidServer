@@ -955,8 +955,19 @@ export function createServer(options = {}) {
       const profileFile = hasJsonLd ? 'profile/card.jsonld'
                           : hasLegacy ? 'profile/card'
                           : 'profile/card.jsonld'; // fresh pod default
-      const webId = `${podUri}${profileFile}#me`;
-      const profileExists = hasJsonLd || hasLegacy;
+      const isExternalWebId = !!options.singleUserWebId;
+      const webId = options.singleUserWebId || `${podUri}${profileFile}#me`;
+      // External-owner pods never write a profile card, so the
+      // hasJsonLd/hasLegacy checks above can't detect "already
+      // provisioned". Key off /settings/prefs.jsonld instead of /.acl:
+      // the server-root onReady hook (registered earlier, see
+      // seedServerRoot in this file) unconditionally pre-seeds a
+      // placeholder public-read /.acl for the landing page before this
+      // hook runs, so /.acl always exists by this point and can't be
+      // used as a "provisioned by createRootPodStructure" sentinel.
+      // settings/prefs.jsonld is written only by createRootPodStructure.
+      const profileExists = hasJsonLd || hasLegacy
+        || (isExternalWebId && await storage.exists(`${podPath}settings/prefs.jsonld`));
 
       if (!profileExists) {
         fastify.log.info(`Creating single-user pod at ${podUri}...`);
@@ -964,7 +975,7 @@ export function createServer(options = {}) {
         let creation;
         if (isRootPod) {
           // Root-level pod - create structure directly at /
-          creation = await createRootPodStructure(webId, podUri, issuer, displayName);
+          creation = await createRootPodStructure(webId, podUri, issuer, displayName, isExternalWebId);
         } else {
           // Named pod at /{name}/
           creation = await createPodStructure(
@@ -1160,7 +1171,7 @@ export function createServer(options = {}) {
    * the secret.** The secret's only durable home is the on-disk file
    * under /private/ (mode 0o600, owner-only WAC).
    */
-  async function createRootPodStructure(webId, podUri, issuer, displayName) {
+  async function createRootPodStructure(webId, podUri, issuer, displayName, isExternalWebId = false) {
     const { generateProfile, generatePreferences, generateTypeIndex, serialize } = await import('./webid/profile.js');
     const { generateOwnerAcl, generatePrivateAcl, generateInboxAcl, generatePublicFolderAcl, serializeAcl, relativizeOwnerWebId } = await import('./wac/parser.js');
     const { provisionOwnerKey } = await import('./keys/provision.js');
@@ -1263,8 +1274,12 @@ export function createServer(options = {}) {
     // Generate profile (with the owner key's VM landed in
     // verificationMethod when --provision-keys is on). Written last —
     // see ordering rationale above.
-    const profile = generateProfile({ webId, name: displayName, podUri, issuer, ownerVm: ownerKey?.vm });
-    await storage.write('/profile/card.jsonld', serialize(profile));
+    // Skip the pod-local card entirely for an external owner — the identity
+    // lives at options.singleUserWebId, not in the pod.
+    if (!isExternalWebId) {
+      const profile = generateProfile({ webId, name: displayName, podUri, issuer, ownerVm: ownerKey?.vm });
+      await storage.write('/profile/card.jsonld', serialize(profile));
+    }
 
     // Note: Quota not initialized for root-level pods (no user directory).
     // Spread `ownerKey` only when set so the field is genuinely absent

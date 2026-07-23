@@ -137,6 +137,7 @@ program
   .option('--single-user', 'Single-user mode (creates pod on startup, disables registration)')
   .option('--single-user-name <name>', 'Mount the pod at /<name>/ instead of at the server root (default: root pod at /)')
   .option('--single-user-password <pw>', 'Initial IDP password to seed when creating the single-user pod (or set JSS_SINGLE_USER_PASSWORD)')
+  .option('--single-user-webid <iri>', 'External owner WebID for the single-user pod (default: pod-local /profile/card.jsonld#me)')
   .option('--webid-tls', 'Enable WebID-TLS client certificate authentication')
   .option('--no-webid-tls', 'Disable WebID-TLS authentication')
   .option('--public', 'Allow unauthenticated access (skip WAC, open read/write)')
@@ -165,6 +166,12 @@ program
       if (options.multiUser !== undefined) {
         options.multiuser = options.multiUser;
         delete options.multiUser;
+      }
+
+      // Commander camelCases --single-user-webid → singleUserWebid; normalize to singleUserWebId
+      if (options.singleUserWebid !== undefined) {
+        options.singleUserWebId = options.singleUserWebid;
+        delete options.singleUserWebid;
       }
 
       const config = await loadConfig(options, options.config);
@@ -252,6 +259,7 @@ program
         webidTls: config.webidTls,
         singleUser: config.singleUser,
         singleUserName: config.singleUserName,
+        singleUserWebId: config.singleUserWebId,
         singleUserPassword: config.singleUserPassword,
         provisionKeys: config.provisionKeys,
         public: config.public,

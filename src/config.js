@@ -93,6 +93,11 @@ export const defaults = {
   // useful when more than one Solid identity coexists on the same
   // origin, or when the operator wants the pre-#348 /me/ shape.
   singleUserName: null,
+  // External owner WebID for the single-user pod. When set, the pod owner
+  // identity is this IRI (honored verbatim by token/WAC/MCP; foreign
+  // owners pass through relativizeOwnerWebId unchanged) and no pod-local
+  // profile/card.jsonld is written. null = pod-local WebID (default).
+  singleUserWebId: null,
   // Initial IDP password seeded on first single-user pod creation. If
   // unset and --idp is enabled, the server prompts on a TTY or logs a
   // warning and continues startup on non-TTY (so the pod is created but
@@ -191,6 +196,7 @@ const envMap = {
   JSS_INVITE_ONLY: 'inviteOnly',
   JSS_SINGLE_USER: 'singleUser',
   JSS_SINGLE_USER_NAME: 'singleUserName',
+  JSS_SINGLE_USER_WEBID: 'singleUserWebId',
   JSS_SINGLE_USER_PASSWORD: 'singleUserPassword',
   JSS_PROVISION_KEYS: 'provisionKeys',
   JSS_WEBID_TLS: 'webidTls',
